@@ -1,0 +1,44 @@
+name: Validate Excel v1.5.5 Artifact
+
+on:
+  push:
+    paths:
+      - '.github/workflows/validate-v1.5.5-artifact.yml'
+  workflow_dispatch:
+
+jobs:
+  validate:
+    runs-on: windows-2022
+    steps:
+      - name: Download built artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 31889430364 --repo ${{ github.repository }} --name excel-v1.5.5-windows-amd64 --dir artifact
+          Get-ChildItem artifact -Recurse
+
+      - name: Download DuckDB v1.5.5 CLI
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/duckdb/duckdb/releases/download/v1.5.5/duckdb_cli-windows-amd64.zip -OutFile duckdb.zip
+          Expand-Archive duckdb.zip -DestinationPath duckdb
+          .\duckdb\duckdb.exe -version
+
+      - name: Validate MODE append and replace
+        shell: pwsh
+        run: |
+          $ext = Get-ChildItem artifact -Recurse -Filter excel.duckdb_extension | Where-Object { $_.FullName -match 'repository.*v1.5.5.*windows_amd64' } | Select-Object -First 1
+          if (-not $ext) { throw 'excel.duckdb_extension not found' }
+          $extPath = $ext.FullName.Replace('\','/')
+          Write-Host "Using extension: $extPath"
+          $sql = @"
+          LOAD '$extPath';
+          COPY (SELECT 1 AS x, 'first' AS y) TO 'mode_test.xlsx' (FORMAT XLSX, HEADER TRUE, SHEET 'A');
+          COPY (SELECT 2 AS x, 'second' AS y) TO 'mode_test.xlsx' (FORMAT XLSX, HEADER TRUE, SHEET 'B', MODE 'append');
+          COPY (SELECT 999 AS x, 'replaced' AS y) TO 'mode_test.xlsx' (FORMAT XLSX, HEADER TRUE, SHEET 'B', MODE 'replace');
+          SELECT * FROM read_xlsx('mode_test.xlsx', sheet='A', header=true);
+          SELECT * FROM read_xlsx('mode_test.xlsx', sheet='B', header=true);
+          "@
+          .\duckdb\duckdb.exe -unsigned -c $sql
+          if ($LASTEXITCODE -ne 0) { throw "DuckDB validation failed with exit code $LASTEXITCODE" }
