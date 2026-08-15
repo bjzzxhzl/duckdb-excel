@@ -1,0 +1,104 @@
+name: Build Windows x64 Excel Extension v1.5.5
+
+on:
+  push:
+    branches:
+      - main
+      - build-v1.5.5
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build Excel Extension Windows x64 for DuckDB v1.5.5
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout duckdb-excel
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Prepare extension-ci-tools
+        shell: pwsh
+        run: |
+          git submodule update --init extension-ci-tools
+
+      - name: Prepare DuckDB v1.5.5 source
+        shell: pwsh
+        run: |
+          git clone --branch v1.5.5 https://github.com/duckdb/duckdb.git duckdb
+          cd duckdb
+          git checkout v1.5.5
+          git submodule update --init --recursive
+          cd ..
+
+      - name: Verify DuckDB checkout
+        shell: pwsh
+        run: |
+          cd duckdb
+          Write-Host "DuckDB HEAD:"
+          git rev-parse HEAD
+          Write-Host "DuckDB TAG:"
+          git describe --tags --always
+          git status
+          cd ..
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup vcpkg
+        shell: pwsh
+        run: |
+          if (!(Test-Path "C:\vcpkg")) {
+            git clone https://github.com/microsoft/vcpkg C:\vcpkg
+            C:\vcpkg\bootstrap-vcpkg.bat
+          }
+          C:\vcpkg\vcpkg.exe --version
+
+      - name: Install Excel dependencies
+        shell: pwsh
+        run: |
+          C:\vcpkg\vcpkg.exe install --triplet x64-windows-static --clean-after-build
+
+      - name: Install Ninja
+        shell: pwsh
+        run: |
+          choco install ninja -y
+          ninja --version
+
+      - name: Clean build directory
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force build -ErrorAction SilentlyContinue
+
+      - name: Build Excel extension
+        shell: bash
+        env:
+          VCPKG_ROOT: C:/vcpkg
+        run: |
+          export GEN=ninja
+          export DUCKDB_PLATFORM=windows_amd64
+          export EXTENSION_NAME=excel
+          export VCPKG_ROOT=C:/vcpkg
+          export VCPKG_TOOLCHAIN_PATH=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+          export VCPKG_DEFAULT_TRIPLET=x64-windows-static
+          export VCPKG_TARGET_TRIPLET=x64-windows-static
+          echo "Building DuckDB Excel extension against v1.5.5"
+          make release
+
+      - name: Check generated files
+        shell: pwsh
+        run: |
+          Write-Host "Searching generated extension files..."
+          Get-ChildItem -Recurse -Include "*.duckdb_extension","*.zip"
+
+      - name: Upload Excel extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: excel-v1.5.5-windows-amd64
+          path: |
+            **/*.duckdb_extension
+            **/*.zip
+          if-no-files-found: error
